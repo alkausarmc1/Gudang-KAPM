@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Kartu Gudang Online</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--tx:#1d2733;--mu:#6b7785;--ln:#dde2e8;--ac:#1f6feb;--ok:#1a7f37;--bad:#c62828}
+@media(prefers-color-scheme:dark){:root{--bg:#14181d;--card:#1c222a;--tx:#e6eaee;--mu:#93a0ad;--ln:#2c343e;--ac:#5b9dff;--ok:#4cc26a;--bad:#ff7b72}}
+*{box-sizing:border-box}body{margin:0;font:14px system-ui,sans-serif;background:var(--bg);color:var(--tx)}
+header{position:sticky;top:0;background:var(--card);border-bottom:1px solid var(--ln);padding:8px 12px;z-index:5}
+h1{font-size:16px;margin:0 0 6px}#st{font-size:12px;color:var(--mu)}
+nav{display:flex;gap:4px;overflow-x:auto}nav button{border:0;background:none;color:var(--mu);padding:8px 12px;border-radius:6px;white-space:nowrap;font-size:14px}
+nav button.on{background:var(--ac);color:#fff}
+main{padding:12px;max-width:1100px;margin:auto}
+.card{background:var(--card);border:1px solid var(--ln);border-radius:8px;padding:12px;margin-bottom:12px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:end}.row>label{display:flex;flex-direction:column;font-size:12px;color:var(--mu);gap:3px;flex:1 1 140px}
+input,select,button.b{font:inherit;padding:8px;border:1px solid var(--ln);border-radius:6px;background:var(--bg);color:var(--tx);min-width:0}
+button.b{background:var(--ac);color:#fff;border:0;cursor:pointer}button.g{background:var(--bg);color:var(--tx);border:1px solid var(--ln)}
+.tw{overflow-x:auto}table{border-collapse:collapse;width:100%}th,td{padding:6px 8px;border-bottom:1px solid var(--ln);text-align:left;white-space:nowrap}
+th{font-size:12px;color:var(--mu)}td.n,th.n{text-align:right}.bad{color:var(--bad);font-weight:600}.ok{color:var(--ok)}.mu{color:var(--mu);font-size:12px}
+td input{width:90px;text-align:right}
+</style></head><body>
+<header><h1>Kartu Gudang Online</h1><div id="st">Menghubungkan…</div>
+<nav id="nav"></nav></header><main id="v"></main>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<script>
+const firebaseConfig={apiKey:"AIzaSyDuSop_RUsh7Il0R6_cUa1N2Bmvts8kCTA",authDomain:"gudang-mill.firebaseapp.com",projectId:"gudang-mill",storageBucket:"gudang-mill.firebasestorage.app",messagingSenderId:"908696954525",appId:"1:908696954525:web:5aa1448173d49cf7d8d674"};
+const REQUIRE_LOGIN=false; // ubah ke true (dan aktifkan Authentication di Firebase) bila login diperlukan
+firebase.initializeApp(firebaseConfig);
+const db=firebase.firestore(),col=db.collection('kg');
+try{db.enablePersistence({synchronizeTabs:true}).catch(()=>{})}catch(e){}
+const $=id=>document.getElementById(id),esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const fmt=n=>n==null||isNaN(n)?'':Number(n).toLocaleString('id-ID',{maximumFractionDigits:3});
+const today=()=>new Date(Date.now()-new Date().getTimezoneOffset()*6e4).toISOString().slice(0,10);
+const S={tx:[],sys:{},op:{},tab:'input',M:JSON.parse(localStorage.getItem('kg_master')||'null')};
+const TABS=[['input','Input'],['bon','Belum dibon'],['stok','Stok gudang'],['opname','Opname'],['selisih','Selisih opname'],['excel','Excel & Master']];
+$('nav').innerHTML=TABS.map(t=>`<button data-t="${t[0]}">${t[1]}</button>`).join('');
+$('nav').onclick=e=>{const t=e.target.dataset.t;if(t){S.tab=t;render()}};
+
+// ---------- data ----------
+function start(){
+  col.onSnapshot(snap=>{
+    snap.docChanges().forEach(ch=>{const d=ch.doc.data(),id=ch.doc.id;
+      if(d.type==='t'){S.tx=S.tx.filter(x=>x.id!==id);if(ch.type!=='removed')S.tx.push({...d,id})}
+      else if(d.type==='s')S.sys[d.kode]=d;else if(d.type==='o')S.op[d.kode]=d});
+    S.tx.sort((a,b)=>a.ts-b.ts);$('st').textContent='Terhubung ✓ · '+S.tx.length+' transaksi';render();
+  },e=>{$('st').textContent='Gagal terhubung: '+e.message});
+}
+if(REQUIRE_LOGIN){firebase.auth().onAuthStateChanged(u=>{if(u)start();else{const em=prompt('Email'),pw=prompt('Password');firebase.auth().signInWithEmailAndPassword(em,pw).catch(e=>alert(e.message))}})}else start();
+
+const items=()=>S.M?S.M.items:[];
+const imap=()=>{if(!S._im||S._imv!==S.M){S._im=new Map(items().map(i=>[i.k,i]));S._imv=S.M}return S._im};
+function calc(i){ // stok kartu = snapshot file + transaksi setelah master dimuat
+  let s=i.s||0,bon=0;
+  for(const t of S.tx){if(t.batal||t.kode!==i.k)continue;
+    if(t.ts>(S.M.at||0))s+=(t.masuk||0)-(t.keluar||0);
+    if(t.keluar&&!t.bon)bon+=t.keluar}
+  const sys=S.sys[i.k]?S.sys[i.k].sis:null;
+  return{kartu:s,sys,bon,exp:sys!=null?sys-bon:s}
+}
+function needMaster(){return S.M?'':'<div class="card">Master barang belum dimuat. Buka tab <b>Excel &amp; Master</b> dan muat file KARTU GUDANG.</div>'}
+function parseKode(v){const m=String(v).trim().split(/\s|—/)[0].replace(/^0+/,'');return Number(m)}
+
+// ---------- views ----------
+const V={};
+V.input=()=>{
+  if(!S.M)return needMaster();
+  const rec=S.tx.filter(t=>!t.batal).slice(-12).reverse(),im=imap();
+  return`<div class="card"><div class="row">
+  <label>Tanggal<input type="date" id="f_tgl" value="${today()}"></label>
+  <label>Jenis<select id="f_jn"><option value="keluar">Keluar</option><option value="masuk">Masuk</option></select></label>
+  <label style="flex:3 1 260px">Barang (kode / nama)<input id="f_b" list="dl" autocomplete="off"></label>
+  <label>Jumlah<input type="number" id="f_q" step="any" min="0"></label>
+  <label>Stasiun<select id="f_s"><option value="">—</option>${S.M.st.map(s=>`<option value="${esc(s)}">${esc(s.trim())}</option>`).join('')}</select></label>
+  <label>Kode mesin<input id="f_m"></label>
+  <button class="b" id="f_ok">Simpan</button></div><div class="mu" id="f_info"></div>
+  <datalist id="dl">${items().map(i=>`<option value="${i.k} — ${esc(i.n)}">`).join('')}</datalist></div>
+  <div class="card"><b>Input terakhir</b><div class="tw"><table><tr><th>Tgl</th><th>Jenis</th><th>Barang</th><th class="n">Qty</th><th>Stasiun</th><th>Mesin</th><th></th></tr>
+  ${rec.map(t=>`<tr><td>${t.tgl}</td><td>${t.masuk?'Masuk':'Keluar'}</td><td>${esc(im.get(t.kode)?.n||t.kode)}</td><td class="n">${fmt(t.masuk||t.keluar)}</td><td>${esc(t.stasiun)}</td><td>${esc(t.mesin)}</td><td><button class="b g" data-batal="${t.id}">Batal</button></td></tr>`).join('')}</table></div></div>`};
+V.bon=()=>{
+  const im=imap(),l=S.tx.filter(t=>t.keluar&&!t.bon&&!t.batal).reverse();
+  return`<div class="card"><div class="row"><label>Upload Jurnal Barang Keluar (xlsx)<input type="file" id="jf" accept=".xlsx,.xls"></label><button class="b" id="jb">Cocokkan</button></div><div class="mu" id="jr">Pencocokan memakai kode material + jumlah (prioritas kode mesin yang sama). Yang cocok hilang dari daftar dan stok sistem diperbarui.</div></div>
+  <div class="card"><b>Belum dibon: ${l.length}</b><div class="tw"><table><tr><th>Tgl</th><th>Kode</th><th>Barang</th><th class="n">Qty</th><th>Stasiun</th><th>Mesin</th><th></th></tr>
+  ${l.map(t=>`<tr><td>${t.tgl}</td><td>${t.kode}</td><td>${esc(im.get(t.kode)?.n)}</td><td class="n">${fmt(t.keluar)}</td><td>${esc(t.stasiun)}</td><td>${esc(t.mesin)}</td><td><button class="b g" data-batal="${t.id}">Batal</button></td></tr>`).join('')}</table></div></div>`};
+V.stok=()=>{
+  if(!S.M)return needMaster();
+  const q=(S.q||'').toLowerCase(),hide=S.nz!==false;
+  const rows=items().map(i=>({i,c:calc(i)})).filter(r=>(!hide||r.c.kartu||r.c.bon)&&(!q||(r.i.n+' '+r.i.k+' '+(r.i.r||'')).toLowerCase().includes(q)));
+  return`<div class="card"><div class="row"><label>Cari kode / nama / rak<input id="q" value="${esc(S.q||'')}"></label><label style="flex:0 0 auto;flex-direction:row;align-items:center"><input type="checkbox" id="nz" ${hide?'checked':''}> sembunyikan stok 0</label></div></div>
+  <div class="card tw"><table><tr><th>Kode</th><th>Nama</th><th>Rak</th><th>Sat</th><th class="n">Stok kartu</th><th class="n">Stok sistem</th><th class="n">Belum dibon</th><th class="n">Seharusnya fisik</th></tr>
+  ${rows.slice(0,300).map(({i,c})=>`<tr><td>${i.k}</td><td>${esc(i.n)}</td><td>${esc(i.r)}</td><td>${esc(i.u)}</td><td class="n">${fmt(c.kartu)}</td><td class="n">${fmt(c.sys)}</td><td class="n">${fmt(c.bon)}</td><td class="n">${fmt(c.exp)}</td></tr>`).join('')}</table>
+  <div class="mu">${rows.length} item${rows.length>300?' (300 pertama ditampilkan, persempit pencarian)':''}</div></div>`};
+V.opname=()=>{
+  if(!S.M)return needMaster();
+  const raks=[...new Set(items().map(i=>i.r||'(tanpa rak)'))].sort(),q=(S.oq||'').toLowerCase();
+  const rows=items().filter(i=>(!S.rak||(i.r||'(tanpa rak)')===S.rak)&&(!q||(i.n+i.k).toLowerCase().includes(q))&&(S.rak||q||calc(i).kartu)).slice(0,200);
+  return`<div class="card"><div class="row"><label>Rak<select id="rk"><option value="">Semua</option>${raks.map(r=>`<option ${S.rak===r?'selected':''}>${esc(r)}</option>`).join('')}</select></label><label>Nama / kode<input id="oq" value="${esc(S.oq||'')}"></label></div></div>
+  <div class="card tw"><table><tr><th>Kode</th><th>Nama</th><th>Rak</th><th class="n">Seharusnya</th><th class="n">Fisik</th></tr>
+  ${rows.map(i=>`<tr><td>${i.k}</td><td>${esc(i.n)}</td><td>${esc(i.r)}</td><td class="n">${fmt(calc(i).exp)}</td><td class="n"><input type="number" step="any" data-op="${i.k}" value="${S.op[i.k]?.fisik??''}"></td></tr>`).join('')}</table><div class="mu">Fisik tersimpan otomatis saat kolom ditinggalkan. Maks. 200 baris per tampilan.</div></div>`};
+V.selisih=()=>{
+  if(!S.M)return needMaster();
+  const im=imap(),r=Object.values(S.op).filter(o=>o.fisik!=null&&im.get(o.kode)).map(o=>{const i=im.get(o.kode),c=calc(i);return{i,c,f:o.fisik,d:o.fisik-c.exp}}).sort((a,b)=>Math.abs(b.d)-Math.abs(a.d));
+  return`<div class="card tw"><b>Item sudah dihitung: ${r.length} · selisih: ${r.filter(x=>x.d).length}</b><table><tr><th>Kode</th><th>Nama</th><th>Rak</th><th class="n">Seharusnya</th><th class="n">Fisik</th><th class="n">Selisih</th></tr>
+  ${r.map(x=>`<tr><td>${x.i.k}</td><td>${esc(x.i.n)}</td><td>${esc(x.i.r)}</td><td class="n">${fmt(x.c.exp)}</td><td class="n">${fmt(x.f)}</td><td class="n ${x.d?'bad':'ok'}">${fmt(x.d)}</td></tr>`).join('')}</table></div>`};
+V.excel=()=>{
+  const n=S.tx.filter(t=>!t.batal&&!t.exp).length;
+  return`<div class="card"><b>File KARTU GUDANG terbaru</b><div class="row" style="margin-top:8px"><label>Pilih file .xlsx<input type="file" id="bf" accept=".xlsx"></label></div>
+  <p class="mu">Master: ${S.M?esc(S.M.name)+' · '+S.M.items.length+' item · dimuat '+new Date(S.M.at).toLocaleString('id-ID'):'belum dimuat'}<br>Transaksi belum diunduh ke Excel: <b>${n}</b></p>
+  <div class="row"><button class="b" id="bm">1. Muat master dari file ini</button><button class="b" id="bd">2. Unduh Excel (suntik ${n} transaksi)</button></div>
+  <p class="mu">Alur: muat master dari file terbaru → input harian → Unduh Excel → buka di Excel, simpan (rumus terhitung ulang) → untuk siklus berikutnya muat master dari file hasil simpanan itu.</p></div>`};
+
+function render(){
+  document.querySelectorAll('#nav button').forEach(b=>b.classList.toggle('on',b.dataset.t===S.tab));
+  const fk=document.activeElement&&document.activeElement.id;
+  if(fk==='f_b'||fk==='f_q'||fk==='f_m')return;
+  $('v').innerHTML=V[S.tab]();
+  if(fk==='q'||fk==='oq'){const e=$(fk);e&&(e.focus(),e.setSelectionRange(1e4,1e4))}
+}
+
+// ---------- events ----------
+document.addEventListener('input',e=>{
+  if(e.target.id==='q'){S.q=e.target.value;render()}
+  if(e.target.id==='oq'){S.oq=e.target.value;render()}
+  if(e.target.id==='f_b'){const i=imap().get(parseKode(e.target.value));$('f_info').textContent=i?`${i.n} · rak ${i.r||'-'} · stok ${fmt(calc(i).kartu)} ${i.u||''}`:''}
+});
+document.addEventListener('change',e=>{
+  const t=e.target;
+  if(t.id==='nz'){S.nz=t.checked;render()}
+  if(t.id==='rk'){S.rak=t.value;render()}
+  if(t.dataset.op){const k=Number(t.dataset.op),v=t.value===''?null:Number(t.value);col.doc('o_'+k).set({type:'o',kode:k,fisik:v,ts:Date.now()})}
+});
+document.addEventListener('click',async e=>{
+  const t=e.target;
+  if(t.dataset.batal){if(confirm('Batalkan transaksi ini? (data tidak dihapus, hanya ditandai batal)'))col.doc(t.dataset.batal).update({batal:true})}
+  if(t.id==='f_ok')saveTx();
+  if(t.id==='jb')jurnal();
+  if(t.id==='bm')loadMaster();
+  if(t.id==='bd')unduh();
+});
+async function saveTx(){
+  const i=imap().get(parseKode($('f_b').value)),q=Number($('f_q').value),jn=$('f_jn').value;
+  if(!i)return alert('Barang tidak ditemukan. Pilih dari daftar.');
+  if(!(q>0))return alert('Jumlah harus lebih dari 0.');
+  if(jn==='keluar'&&!$('f_s').value)return alert('Pilih stasiun untuk barang keluar.');
+  const id='t_'+Date.now()+Math.random().toString(36).slice(2,6);
+  const d={type:'t',tgl:$('f_tgl').value,kode:i.k,ts:Date.now(),exp:false,[jn]:q};
+  if(jn==='keluar'){d.stasiun=$('f_s').value;d.mesin=$('f_m').value.trim();d.bon=false}
+  await col.doc(id).set(d);$('f_b').value='';$('f_q').value='';$('f_info').textContent='Tersimpan ✓';$('f_b').focus();
+}
+const readWB=async(f,opt)=>XLSX.read(await f.arrayBuffer(),{type:'array',...opt});
+
+async function jurnal(){
+  const f=$('jf').files[0];if(!f)return alert('Pilih file jurnal dulu.');
+  const ws=(await readWB(f)).Sheets[(await readWB(f)).SheetNames[0]];
+  const rows=XLSX.utils.sheet_to_json(ws).map(r=>({gi:r['No GI Detail'],kode:Number(String(r['Kode Material']).replace(/^0+/,'')),qty:Number(r['Qty SIV']),sis:Number(r['Qty Setelah SIV']),mesin:String(r['Keterangan']||'').trim(),tgl:String(r['Tanggal GI']||'')})).filter(r=>r.gi&&r.kode);
+  rows.sort((a,b)=>a.tgl<b.tgl?-1:1);
+  const used=new Set(S.tx.map(t=>t.gi).filter(Boolean)),open=S.tx.filter(t=>t.keluar&&!t.bon&&!t.batal);
+  const b=db.batch(),sys={};let ok=0,dup=0,no=[];
+  for(const r of rows){
+    if(used.has(r.gi)){dup++;continue}
+    let k=open.findIndex(t=>t.kode===r.kode&&t.keluar===r.qty&&(t.mesin||'').toUpperCase()===r.mesin.toUpperCase());
+    if(k<0)k=open.findIndex(t=>t.kode===r.kode&&t.keluar===r.qty);
+    if(k>=0){b.update(col.doc(open[k].id),{bon:true,gi:r.gi});open.splice(k,1);used.add(r.gi);ok++}else no.push(r);
+    if(r.sis===r.sis)sys[r.kode]={type:'s',kode:r.kode,sis:r.sis,tgl:r.tgl};
+  }
+  Object.entries(sys).forEach(([k,v])=>b.set(col.doc('s_'+k),v));
+  await b.commit();
+  $('jr').innerHTML=`<b class="ok">${ok} cocok</b> · ${dup} sudah pernah diproses · <b class="${no.length?'bad':''}">${no.length} tidak ada di Belum dibon</b> (sudah dibon tapi belum diinput) · stok sistem diperbarui untuk ${Object.keys(sys).length} barang`;
+}
+
+async function loadMaster(){
+  const f=$('bf').files[0];if(!f)return alert('Pilih file KARTU GUDANG dulu.');
+  $('st').textContent='Membaca Excel…';
+  const wb=await readWB(f,{sheets:['STOK GUDANG','REAL COST PERSTASIUN']});
+  const sg=XLSX.utils.sheet_to_json(wb.Sheets['STOK GUDANG'],{header:1,range:5,raw:true});
+  const it=sg.filter(r=>r[4]&&r[5]).map(r=>({k:Number(r[4]),n:String(r[5]).trim(),r:String(r[6]||'').trim(),u:String(r[7]||'').trim(),s:Number(r[12])||0}));
+  const rc=XLSX.utils.sheet_to_json(wb.Sheets['REAL COST PERSTASIUN'],{header:1,range:5,raw:true});
+  const st=[];for(const r of rc){if(!r[6])break;st.push(String(r[6]))}
+  S.M={name:f.name,at:Date.now(),items:it,st};localStorage.setItem('kg_master',JSON.stringify(S.M));
+  $('st').textContent='Master dimuat: '+it.length+' item, '+st.length+' stasiun';render();
+}
+
+// ---------- Unduh Excel: suntik transaksi ke sheet INPUT ----------
+const ST={G:251,H:264,J:280,K:570,M:254,N:808};
+const xe=t=>t.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+const serial=s=>{const[y,m,d]=s.split('-').map(Number);return Math.round(Date.UTC(y,m-1,d)/864e5)+25569};
+function mk(c,r,v){if(v==null||v==='')return null;
+  return'MN'.includes(c)?`<c r="${c}${r}" s="${ST[c]}" t="inlineStr"><is><t>${xe(String(v))}</t></is></c>`:`<c r="${c}${r}" s="${ST[c]}"><v>${v}</v></c>`}
+async function unduh(){
+  const f=$('bf').files[0];if(!f)return alert('Pilih file KARTU GUDANG terbaru dulu.');
+  const tx=S.tx.filter(t=>!t.batal&&!t.exp).sort((a,b)=>a.tgl<b.tgl?-1:a.tgl>b.tgl?1:a.ts-b.ts);
+  if(!tx.length)return alert('Tidak ada transaksi baru.');
+  const z=await JSZip.loadAsync(await f.arrayBuffer());
+  let wb=await z.file('xl/workbook.xml').async('string');
+  const rid=wb.match(/<sheet name="INPUT"[^>]*r:id="([^"]+)"/)[1];
+  const rels=await z.file('xl/_rels/workbook.xml.rels').async('string');
+  const tg=rels.match(new RegExp('<Relationship[^>]*Id="'+rid+'"[^>]*Target="([^"]+)"'))||rels.match(new RegExp('<Relationship[^>]*Target="([^"]+)"[^>]*Id="'+rid+'"'));
+  const path='xl/'+tg[1].replace(/^\/?(xl\/)?/,'');let sh=await z.file(path).async('string');
+  const last=Math.max(...[...sh.matchAll(/<c r="G(\d+)" s="\d+"><v>/g)].map(m=>+m[1]));
+  const first=last+1;
+  if(!sh.includes(`<c r="G${first+tx.length-1}"`))return alert(`Baris kosong di sheet INPUT tidak cukup (butuh ${tx.length} baris mulai baris ${first}). Tambah baris INPUT di Excel dulu (salin baris terakhir ke bawah).`);
+  tx.forEach((t,n)=>{const r=first+n,vals={G:serial(t.tgl),H:t.kode,J:t.masuk,K:t.keluar,M:t.stasiun,N:t.mesin};
+    for(const[c,v]of Object.entries(vals)){const x=mk(c,r,v);if(!x)continue;
+      const p=new RegExp(`<c r="${c}${r}"(?: s="\\d+")?/>`);
+      if(p.test(sh))sh=sh.replace(p,()=>x);
+      else if(c==='N'&&sh.includes(`<c r="O${r}"`))sh=sh.replace(`<c r="O${r}"`,x+`<c r="O${r}"`);
+      else throw new Error(`Sel ${c}${r} tidak kosong/tidak ditemukan`)}});
+  z.file(path,sh);
+  wb=wb.replace(/<calcPr([^>]*?)\/>/,(m,a)=>a.includes('fullCalcOnLoad')?m:`<calcPr${a} fullCalcOnLoad="1"/>`);
+  z.file('xl/workbook.xml',wb);
+  const blob=await z.generateAsync({type:'blob',compression:'DEFLATE',mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
+  const ld=tx[tx.length-1].tgl.split('-'),BL=['JANUARI','FEBRUARI','MARET','APRIL','MEI','JUNI','JULI','AGUSTUS','SEPTEMBER','OKTOBER','NOVEMBER','DESEMBER'];
+  const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=`KARTU_GUDANG_${+ld[2]}_${BL[ld[1]-1]}_${ld[0]}.xlsx`;a.click();
+  if(confirm(`${tx.length} transaksi disuntik ke baris ${first}–${first+tx.length-1}.\nTandai semuanya sudah diunduh (agar tidak terunduh dua kali)?`)){
+    for(let i=0;i<tx.length;i+=400){const b=db.batch();tx.slice(i,i+400).forEach(t=>b.update(col.doc(t.id),{exp:true}));await b.commit()}}
+}
+render();
+</script></body></html>
