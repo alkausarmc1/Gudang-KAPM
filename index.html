@@ -77,6 +77,7 @@ V.input=()=>{
   <label>Kode mesin<input id="f_m"></label>
   <button class="b" id="f_ok">Simpan</button></div><div class="mu" id="f_info"></div>
   <datalist id="dl">${items().map(i=>`<option value="${i.k} — ${esc(i.n)}">`).join('')}</datalist></div>
+  <div class="card"><div class="row"><label>Upload tarikan Barang Masuk dari sistem kantor (xlsx)<input type="file" id="mf" accept=".xlsx,.xls"></label><button class="b" id="mb">Impor barang masuk</button></div><div class="mu" id="mr">Kolom dikenali dari judul (Kode Material, Qty, Tanggal, No dokumen). Dokumen yang sama tidak diimpor dua kali.</div></div>
   <div class="card"><b>Input terakhir</b><div class="tw"><table><tr><th>Tgl</th><th>Jenis</th><th>Barang</th><th class="n">Qty</th><th>Stasiun</th><th>Mesin</th><th></th></tr>
   ${rec.map(t=>`<tr><td>${t.tgl}</td><td>${t.masuk?'Masuk':'Keluar'}</td><td>${esc(im.get(t.kode)?.n||t.kode)}</td><td class="n">${fmt(t.masuk||t.keluar)}</td><td>${esc(t.stasiun)}</td><td>${esc(t.mesin)}</td><td><button class="b g" data-batal="${t.id}">Batal</button></td></tr>`).join('')}</table></div></div>`};
 V.bon=()=>{
@@ -136,6 +137,7 @@ document.addEventListener('click',async e=>{
   if(t.dataset.batal){if(confirm('Batalkan transaksi ini? (data tidak dihapus, hanya ditandai batal)'))col.doc(t.dataset.batal).update({batal:true})}
   if(t.id==='f_ok')saveTx();
   if(t.id==='jb')jurnal();
+  if(t.id==='mb')masuk();
   if(t.id==='bm')loadMaster();
   if(t.id==='bd')unduh();
 });
@@ -170,6 +172,32 @@ async function jurnal(){
   $('jr').innerHTML=`<b class="ok">${ok} cocok</b> · ${dup} sudah pernah diproses · <b class="${no.length?'bad':''}">${no.length} tidak ada di Belum dibon</b> (sudah dibon tapi belum diinput) · stok sistem diperbarui untuk ${Object.keys(sys).length} barang`;
 }
 
+function ymd(v){
+  if(typeof v==='number')return new Date(Math.round((v-25569)*864e5)).toISOString().slice(0,10);
+  const s=String(v||'').trim();let m=s.match(/^(\d{4})-(\d{2})-(\d{2})/);if(m)return m[0];
+  m=s.match(/^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{4})/);return m?`${m[3]}-${m[2].padStart(2,'0')}-${m[1].padStart(2,'0')}`:today()}
+async function masuk(){
+  const f=$('mf').files[0];if(!f)return alert('Pilih file barang masuk dulu.');
+  const w=await readWB(f),rows=XLSX.utils.sheet_to_json(w.Sheets[w.SheetNames[0]]);
+  if(!rows.length)return alert('File kosong.');
+  const hd=Object.keys(rows[0]),pick=(...res)=>{for(const re of res){const h=hd.find(x=>re.test(x));if(h)return h}};
+  const cK=pick(/kode.*(material|barang)/i,/material.*code/i,/^kode/i),
+        cQ=pick(/^qty.*(gr|grn|terima|receipt|masuk)/i,/(terima|masuk).*qty/i,/^qty$/i,/^qty(?!.*(setelah|mr|tr))/i,/^jumlah/i),
+        cT=pick(/tanggal.*(gr|terima|masuk|posting)/i,/^tanggal/i,/^tgl/i),
+        cD=pick(/^no.*(gr|grn|receipt|terima|detail)/i,/^no\b/i);
+  if(!cK||!cQ)return alert('Kolom kode/qty tidak ditemukan. Judul kolom di file: '+hd.join(', '));
+  if(!confirm(`Kolom terbaca:\nKode = ${cK}\nQty = ${cQ}\nTanggal = ${cT||'(hari ini)'}\nNo dokumen = ${cD||'(tidak ada)'}\n\n${rows.length} baris. Lanjut impor?`))return;
+  const have=new Set(S.tx.map(t=>t.doc).filter(Boolean)),im=imap(),seen={},b=db.batch();let ok=0,dup=0,unk=new Set(),n=0;
+  for(const r of rows){
+    const k=Number(String(r[cK]).replace(/^0+/,'')),q=Number(r[cQ]);if(!k||!(q>0))continue;
+    if(!im.get(k)){unk.add(k);continue}
+    const tgl=cT?ymd(r[cT]):today(),base=[cD?r[cD]:tgl,k,q].join('|');seen[base]=(seen[base]||0)+1;
+    const doc=base+'|'+seen[base];if(have.has(doc)){dup++;continue}
+    b.set(col.doc('t_'+Date.now()+'m'+(n++)),{type:'t',tgl,kode:k,masuk:q,ts:Date.now()+n,exp:false,doc});ok++;
+    if(n>=450)break}
+  if(ok)await b.commit();
+  $('mr').innerHTML=`<b class="ok">${ok} baris diimpor</b> · ${dup} sudah pernah diimpor · <span class="${unk.size?'bad':''}">${unk.size} kode tidak ada di master</span>${unk.size?': '+[...unk].slice(0,8).join(', '):''}${n>=450?' · batas 450 baris per impor, ulangi untuk sisanya':''}`;
+}
 async function loadMaster(){
   const f=$('bf').files[0];if(!f)return alert('Pilih file KARTU GUDANG dulu.');
   $('st').textContent='Membaca Excel…';
